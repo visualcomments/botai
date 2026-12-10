@@ -43,7 +43,10 @@ true of the tools rather than of the prompt:
   refused before it reaches a record, because a claim needs evidence;
 * `skills` — the incoming-skill normaliser: self-promoting frontmatter is
   stripped and provenance recorded, so an imported skill cannot grant itself
-  standing the policy did not give it.
+  standing the policy did not give it;
+* `units` — measurement normalisation that keeps the source number and unit
+  beside the converted pair, and marks an unknown unit `needs_review` instead
+  of guessing a factor.
 
 The adaptive-pedagogy layer (`learner_profiling`, `scaffolding`,
 `error_diagnosis`, `spaced_repetition`, `cohort_management`, `analytics`,
@@ -101,6 +104,7 @@ __all__ = [
     "adapters",
     "claims",
     "skills",
+    "units",
     # Adaptive pedagogy (design sections 1, 2, 3, 6, 7, 8, 9). Each one
     # is pure and offline: they compute documents from stored evidence
     # and never call a model, a network, or a subprocess.

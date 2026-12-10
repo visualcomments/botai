@@ -47,7 +47,7 @@ import json
 import math
 from pathlib import Path
 
-from . import paths, tutoring
+from . import paths, tutoring, units
 
 SCHEMA_VERSION = 2
 
@@ -293,6 +293,124 @@ def _validate_observation(observation, metrics):
             "EXPERIMENT_INVALID",
             "значение метрики вне допустимого диапазона: %r" % (value,),
         )
+    _validate_unit_fields(observation)
+
+
+def _analyzable(observation):
+    """False for a record whose unit still needs a human's check.
+
+    A `needs_review` observation has no normalized value: its `value` is the
+    source number in an unknown unit. Including it in a mean would silently
+    mix, say, centimetres with metres — the exact failure this module exists
+    to prevent.
+    """
+    return observation.get("normalization_status") != units.NEEDS_REVIEW
+
+
+def _validate_unit_fields(observation):
+    """Check the source/normalized pair, never one without the other.
+
+    The three marker fields are optional together, so documents written before
+    units existed still validate. Once any one is present, all three are
+    required and the normalized `value`/`unit` must agree with a fresh
+    normalization of the source. That makes a hand-edited or mistaken
+    conversion detectable instead of authoritative.
+    """
+    markers = ("source_value", "source_unit", "normalization_status")
+    present = [name for name in markers if name in observation]
+    if not present:
+        if observation.get("unit") is not None:
+            raise ExperimentError(
+                "EXPERIMENT_INVALID",
+                "наблюдение содержит unit без source_unit и "
+                "normalization_status: источник преобразования не сохранён, "
+                "запись нельзя проверить",
+            )
+        return
+
+    missing = [name for name in markers if name not in observation]
+    if missing:
+        raise ExperimentError(
+            "EXPERIMENT_INVALID",
+            "неполная запись единиц: отсутствуют %s; исходное значение и "
+            "единица должны быть сохранены вместе с результатом"
+            % ", ".join(missing),
+        )
+
+    status = observation.get("normalization_status")
+    if status not in (units.NORMALIZED, units.NEEDS_REVIEW):
+        raise ExperimentError(
+            "EXPERIMENT_INVALID",
+            "неизвестный статус нормализации %r (допустимы: %s)"
+            % (status, ", ".join((units.NORMALIZED, units.NEEDS_REVIEW))),
+        )
+
+    source_value = observation.get("source_value")
+    source_unit = observation.get("source_unit")
+    try:
+        normalized = units.normalize_quantity(source_value, source_unit)
+    except units.UnitError as e:
+        raise ExperimentError("EXPERIMENT_INVALID", e.message)
+
+    try:
+        value = float(observation.get("value"))
+    except (TypeError, ValueError):
+        raise ExperimentError(
+            "EXPERIMENT_INVALID",
+            "значение наблюдения должно быть числом, получено %r"
+            % (observation.get("value"),),
+        )
+
+    if normalized["status"] == units.NEEDS_REVIEW:
+        if status != units.NEEDS_REVIEW:
+            raise ExperimentError(
+                "EXPERIMENT_INVALID",
+                "единица %r не распознана, но запись помечена как %r: "
+                "неизвестная единица не должна выглядеть нормализованной"
+                % (source_unit, status),
+            )
+        if observation.get("unit") is not None:
+            raise ExperimentError(
+                "EXPERIMENT_INVALID",
+                "у записи, требующей проверки, не должно быть "
+                "нормализованной единицы %r" % (observation.get("unit"),),
+            )
+        if not math.isclose(value, float(source_value), rel_tol=1e-9, abs_tol=1e-9):
+            raise ExperimentError(
+                "EXPERIMENT_INVALID",
+                "значение %r не совпадает с исходным %r, хотя единица не "
+                "преобразована; непонятно, откуда взялось число"
+                % (observation.get("value"), source_value),
+            )
+        return
+
+    if status != units.NORMALIZED:
+        raise ExperimentError(
+            "EXPERIMENT_INVALID",
+            "единица %r распознана, но запись помечена как %r"
+            % (source_unit, status),
+        )
+    if observation.get("unit") != normalized["unit"]:
+        raise ExperimentError(
+            "EXPERIMENT_INVALID",
+            "нормализованная единица %r не совпадает с ожидаемой %r"
+            % (observation.get("unit"), normalized["unit"]),
+        )
+    if not math.isclose(
+        value, float(normalized["value"]), rel_tol=1e-9, abs_tol=1e-12
+    ):
+        raise ExperimentError(
+            "EXPERIMENT_INVALID",
+            "нормализованное значение %r не совпадает с пересчётом источника "
+            "(%r %s -> %r %s); запись нельзя считать проверенной"
+            % (
+                observation.get("value"),
+                source_value,
+                source_unit,
+                normalized["value"],
+                normalized["unit"],
+            ),
+        )
 
 
 # --------------------------------------------------------------------------
@@ -367,12 +485,18 @@ def assign_variant(experiment, unit_id):
     return variants[index]
 
 
-def record_observation(experiment, *, unit_id, variant, metric, value):
+def record_observation(experiment, *, unit_id, variant, metric, value, unit=None):
     """A validated observation appended to the experiment (returned, not stored).
 
     The experiment document is treated as immutable here: the caller writes
     the returned document through `save_experiment`. That keeps the reducer
     pure and makes every write go through one validator.
+
+    `unit` is optional so existing callers keep working. When it is supplied,
+    the observation stores the normalized pair in `value`/`unit` and the exact
+    source pair in `source_value`/`source_unit`, plus `normalization_status`.
+    An unknown unit is stored with status `needs_review` and its source number
+    untouched; `analyze` excludes that record until a human resolves the unit.
     """
     document = validate_experiment(experiment)
     if variant not in (document.get("variants") or []):
@@ -396,6 +520,21 @@ def record_observation(experiment, *, unit_id, variant, metric, value):
         "metric": metric,
         "value": float(value),
     }
+    if unit is not None:
+        try:
+            normalized = units.normalize_quantity(value, unit)
+        except units.UnitError as e:
+            raise ExperimentError(e.code, e.message)
+        observation["source_value"] = normalized["source_value"]
+        observation["source_unit"] = normalized["source_unit"]
+        observation["normalization_status"] = normalized["status"]
+        if normalized["status"] == units.NORMALIZED:
+            observation["value"] = normalized["value"]
+            observation["unit"] = normalized["unit"]
+        else:
+            # The number is left exactly as recorded; it is not a normalized
+            # value, and analysis excludes it.
+            observation["unit"] = None
     _validate_observation(observation, set(declared))
 
     updated = dict(document)
@@ -615,25 +754,33 @@ def guardrail_check(experiment, *, min_n=5, imbalance_tolerance=0.30):
     document = validate_experiment(experiment)
     variants = list(document.get("variants") or [])
     metrics = list(document.get("metrics") or [])
-    observations = list(document.get("observations") or [])
+    all_observations = list(document.get("observations") or [])
+    observations = [o for o in all_observations if _analyzable(o)]
+    needs_review = len(all_observations) - len(observations)
 
     counts = {}
     for observation in observations:
         counts.setdefault(observation["variant"], set()).add(observation["unit_id"])
 
     sizes = {variant: len(counts.get(variant, set())) for variant in variants}
+    review_note = (
+        " Записи, требующие проверки единицы, исключены: %d." % needs_review
+        if needs_review
+        else ""
+    )
     missing = [variant for variant in variants if sizes.get(variant, 0) < min_n]
     if missing:
         raise ExperimentError(
             "EXPERIMENT_UNDERPOWERED",
             "эксперимент %s недостаточно наполнен: в группе(ах) %s меньше %d "
             "участников (сейчас: %s). Сравнение не выполняется — недостаточная "
-            "мощность даёт шум, а не результат."
+            "мощность даёт шум, а не результат.%s"
             % (
                 document.get("experiment_id"),
                 ", ".join(missing),
                 min_n,
                 ", ".join("%s=%d" % (v, sizes.get(v, 0)) for v in variants),
+                review_note,
             ),
         )
 
@@ -646,12 +793,13 @@ def guardrail_check(experiment, *, min_n=5, imbalance_tolerance=0.30):
                 "EXPERIMENT_UNDERPOWERED",
                 "группы эксперимента %s несбалансированы: %s (разница %.0f%% "
                 "при допуске %.0f%%). Большая группа даёт более точную оценку, "
-                "и разница может быть артефактом этой неравномерности."
+                "и разница может быть артефактом этой неравномерности.%s"
                 % (
                     document.get("experiment_id"),
                     ", ".join("%s=%d" % (v, sizes.get(v, 0)) for v in variants),
                     relative * 100.0,
                     float(imbalance_tolerance) * 100.0,
+                    review_note,
                 ),
             )
 
@@ -663,11 +811,18 @@ def guardrail_check(experiment, *, min_n=5, imbalance_tolerance=0.30):
         "sizes": sizes,
         "metrics": metrics,
         "denominator": sum(sizes.values()),
+        "needs_review": needs_review,
         "denominator_ru": (
-            "в анализе участвуют %d наблюдений (%s)"
+            "в анализе участвуют %d наблюдений (%s)%s"
             % (
                 sum(sizes.values()),
                 ", ".join("%s=%d" % (v, sizes.get(v, 0)) for v in variants),
+                (
+                    "; %d записей требуют проверки единицы и исключены"
+                    % needs_review
+                    if needs_review
+                    else ""
+                ),
             )
         ),
     }
@@ -684,15 +839,27 @@ def analyze(experiment, *, min_n=5, imbalance_tolerance=0.30):
     document = validate_experiment(experiment)
     variants = list(document.get("variants") or [])
     metrics = list(document.get("metrics") or [])
-    observations = list(document.get("observations") or [])
+    all_observations = list(document.get("observations") or [])
+    observations = [o for o in all_observations if _analyzable(o)]
+    needs_review = len(all_observations) - len(observations)
 
     result = {
         "experiment_id": document.get("experiment_id"),
         "metrics": {},
         "denominator": len(observations),
+        "needs_review": needs_review,
         "denominator_ru": (
-            "в анализе участвуют %d наблюдений по метрикам: %s"
-            % (len(observations), ", ".join(metrics))
+            "в анализе участвуют %d наблюдений по метрикам: %s%s"
+            % (
+                len(observations),
+                ", ".join(metrics),
+                (
+                    "; %d записей требуют проверки единицы и исключены"
+                    % needs_review
+                    if needs_review
+                    else ""
+                ),
+            )
         ),
         "guardrail_ru": (
             "минимум %d наблюдений на группу; допуск дисбаланса %.0f%%"

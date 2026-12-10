@@ -2,9 +2,9 @@
 
 ## Current State
 
-**Last Updated:** 2026-10-18 15:15
+**Last Updated:** 2026-12-10
 **Session ID:** (none)
-**Active Feature:** p3.context-budget - Локальный реестр контекста и бюджет сессии
+**Active Feature:** p5.unit-provenance - Нормализация единиц с сохранением источника
 
 ## Status
 
@@ -55,15 +55,31 @@
 - [x] p4.tests-investigation: Расследование tests/ checkout
   - Evidence: 35 test files tracked in git; tests/ directory present in checkout
 
+- [x] p5.unit-provenance: Нормализация единиц с сохранением источника
+  - Details: `scripts/botai_core/units.py` добавляет cm -> m, сохраняя
+    `source_value` и `source_unit`; `experiments.record_observation` пишет
+    обе пары в наблюдение; неизвестная единица получает `needs_review`,
+    исходное число не меняется, анализ её исключает и называет счётчик.
+  - Fixtures: `tests/fixtures/units/measurement_cm.json` (250 cm) и
+    `tests/fixtures/units/measurement_unknown_unit.json` (12 furlong).
+  - Evidence: `python3 tests/test_units.py` — 29 passed;
+    `PATH=.botai/runtime/venv/bin:$PATH make check` — exit 0
+  - Blockers: None
+
 ### What's Next
 
-1. Выбрать следующий P2 вертикальный срез
-2. Добавить отдельный тестовый файл при восстановлении полного tests/ checkout
+1. Выбрать следующий вертикальный срез
+2. Расширять `_UNIT_TABLE` только данными, без новых путей кода
 3. Запустить `make check` перед следующей сессией
 
 ## Blockers / Risks
 
-- [ ] Тесты не включены в клонированную копию (ожидается в CI, но не в локальной рабочей копии)
+- [x] Тесты присутствуют в checkout: `tests/` содержит 35 файлов
+- [x] `Makefile` имел смешанные CRLF/CR переводы строк и ломал `make check`;
+  переводы нормализованы в LF
+- [ ] Для `make check` нужны зависимости ядра (`jsonschema`); локально они
+  поставлены в `.botai/runtime/venv` по lock-файлу, поэтому запуск требует
+  `PATH=.botai/runtime/venv/bin:$PATH`
 
 ## Decisions Made
 
@@ -73,15 +89,22 @@
 
 ## Files Modified This Session
 
-- `Makefile` — добавлены `check` и `harness-audit` цели
-- `init.sh` — новый bootstrap-скрипт
-- `features/feature_list.json` — машиночитаемый реестр функций P0
+- `scripts/botai_core/units.py` — нормализация cm -> m с сохранением источника
+- `scripts/botai_core/experiments.py` — `unit` в наблюдении, проверка пары
+  источник/результат, исключение `needs_review` из анализа
+- `scripts/botai_core/__init__.py` — модуль `units` в реестре ядра
+- `tests/test_units.py` — 29 проверок
+- `tests/fixtures/units/measurement_cm.json` — входной fixture 250 cm
+- `tests/fixtures/units/measurement_unknown_unit.json` — fixture с неизвестной единицей
+- `Makefile` — `tests/test_units.py` в `make test`; переводы строк нормализованы
+- `features/feature_list.json` — срез `p5.unit-provenance`
 - `PROGRESS.md` — этот файл
-- `SESSION_HANDOFF.md` — новый handoff
+- `SESSION_HANDOFF.md` — handoff
 
 ## Evidence of Completion
 
-- [x] Tests pass: `make check` — passed
+- [x] Tests pass: `make check` — passed (exit 0, с зависимостями из `.botai/runtime/venv`)
+- [x] Unit provenance: `python3 tests/test_units.py` — 29 passed
 - [x] Type check clean: `python3 -m compileall -q scripts` — passed
 - [x] Manual verification: `./init.sh` — passed
 - [x] Pedagogical evals: `python3 scripts/evals/run.py` — 6 passed

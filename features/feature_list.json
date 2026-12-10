@@ -108,6 +108,15 @@
       "status": "completed",
       "verification": ["git ls-files tests/ | wc -l"],
       "evidence": "35 test files tracked in git; tests/ directory present in checkout"
+    },
+    {
+      "id": "p5.unit-provenance",
+      "name": "Нормализация единиц с сохранением источника",
+      "description": "cm -> m нормализуется, но исходное число и исходная единица остаются в записи; неизвестная единица не преобразуется молча, а получает статус needs_review и исключается из анализа до проверки человеком.",
+      "dependencies": ["p4.tests-investigation"],
+      "status": "completed",
+      "verification": ["python3 tests/test_units.py", "PATH=.botai/runtime/venv/bin:$PATH make check"],
+      "evidence": "29 assertions passed; fixture 250 cm -> 2.5 m keeps source_value=250 and source_unit=cm; furlong -> needs_review, source value kept, excluded from analysis with a stated count; make check exit 0"
     }
   ]
 }
